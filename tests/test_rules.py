@@ -2,7 +2,7 @@
 import unittest
 
 from cache_ids.models import PacketEvent, RuleConfig
-from cache_ids.rules import RuleDetector
+from cache_ids.rules import RuleDetector, peak_source_syns
 
 
 def syn(t, port, src="192.168.56.1", dst="192.168.56.101"):
@@ -52,6 +52,36 @@ class RuleTests(unittest.TestCase):
         det = RuleDetector(RuleConfig(scan_ports=3))
         alerts = [a for i in range(3) for a in det.process(syn(i / 10, 800 + i))]
         self.assertEqual([a.rule for a in alerts], ["port_scan"])
+
+    def test_peak_baseline_ignores_normal_burst(self):
+        # 51 SYNs in 10 s is what normal browsing did, so no rate alert
+        det = RuleDetector(baseline_peak_syns=51)
+        alerts = [a for i in range(51) for a in det.process(syn(i / 10, 443))]
+        self.assertNotIn("high_connection_rate", [a.rule for a in alerts])
+
+    def test_peak_baseline_flags_large_burst(self):
+        det = RuleDetector(RuleConfig(repeated_syns=10_000), baseline_peak_syns=51)
+        alerts = [a for i in range(153) for a in det.process(syn(i / 100, 443))]
+        rate = [a for a in alerts if a.rule == "high_connection_rate"]
+        self.assertEqual(len(rate), 1)
+        self.assertEqual(rate[0].threshold, 153)
+
+    def test_peak_source_syns_counts_busiest_window(self):
+        events = [syn(i, 443) for i in range(5)] + [syn(100 + i / 10, 443) for i in range(12)]
+        events.append(syn(0, 443, src="10.0.0.9"))
+        self.assertEqual(peak_source_syns(events, 10), 12)
+
+    def test_continuous_activity_gives_one_alert(self):
+        # same pattern as the repeated connection capture (1 SYN every ~0.9 s)
+        det = RuleDetector()
+        alerts = [a for i in range(134) for a in det.process(syn(i * 0.9, 445))]
+        self.assertEqual(sum(a.rule == "repeated_syn" for a in alerts), 1)
+
+    def test_new_alert_after_quiet_period(self):
+        det = RuleDetector()
+        first = [a for i in range(30) for a in det.process(syn(i, 445))]
+        second = [a for i in range(30) for a in det.process(syn(500 + i, 445))]
+        self.assertEqual(len(first) + len(second), 2)
 
 
 if __name__ == "__main__":
