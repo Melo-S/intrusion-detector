@@ -12,7 +12,7 @@ from typing import Callable, Iterable
 
 from .models import PacketEvent, RuleConfig
 from .packets import read_capture
-from .rules import RuleDetector
+from .rules import RuleDetector, peak_source_syns
 
 
 # Reader injection allows end-to-end runner tests without Scapy or PCAP files.
@@ -41,7 +41,8 @@ def estimate_baseline(path: str | Path, reader: Reader = read_capture) -> dict:
     """
     total = syns = 0
     first = last = None
-    for event in reader(path):
+    events = list(reader(path))
+    for event in events:
         total += 1
         syns += int(event.tcp_syn)
         first = event.timestamp if first is None else min(first, event.timestamp)
@@ -51,6 +52,7 @@ def estimate_baseline(path: str | Path, reader: Reader = read_capture) -> dict:
         "capture": str(path), "ip_packets": total, "initial_syns": syns,
         "duration_seconds": round(duration, 3),
         "syns_per_second": round(syns / duration, 6) if duration > 0 else 0.0,
+        "peak_source_syns_per_window": peak_source_syns(events, RuleConfig().rate_window_seconds),
     }
 
 
@@ -59,9 +61,10 @@ def analyze_capture(
     config: RuleConfig | None = None,
     baseline_syn_rate: float | None = None,
     reader: Reader = read_capture,
+    baseline_peak_syns: int | None = None,
 ) -> dict:
     """Analyze one saved capture; report measurements, never invented detections."""
-    detector = RuleDetector(config, baseline_syn_rate)
+    detector = RuleDetector(config, baseline_syn_rate, baseline_peak_syns)
     counts = {"ip_packets": 0, "ipv4_packets": 0, "ipv6_packets": 0,
               "tcp_packets": 0, "udp_packets": 0, "initial_syns": 0}
     alerts = []

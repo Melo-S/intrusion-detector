@@ -60,14 +60,16 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if baseline:
         print(f"Baseline: {baseline['initial_syns']} initiating SYNs over "
-              f"{baseline['duration_seconds']} seconds")
+              f"{baseline['duration_seconds']} seconds; busiest source sent "
+              f"{baseline['peak_source_syns_per_window']} in one 10 s window")
 
     # An unreadable capture is reported and skipped so the others still run.
     results, errors = [], []
     for capture in args.pcap:
         try:
             result = analyze_capture(
-                capture, cfg, baseline["syns_per_second"] if baseline else None
+                capture, cfg,
+                baseline_peak_syns=baseline["peak_source_syns_per_window"] if baseline else None,
             )
         except (CaptureError, OSError) as err:
             errors.append({"capture": capture, "error": str(err)})

@@ -3,8 +3,17 @@
 Each rule counts initiating TCP SYNs inside a sliding time window:
 - port_scan: one source reaches many distinct ports on one destination.
 - repeated_syn: one source keeps opening connections to the same destination port.
-- high_connection_rate: optional; one source's SYN rate exceeds a threshold
-  derived from a known-normal baseline capture.
+- high_connection_rate: optional; one source's SYN count in a window exceeds
+  a threshold derived from a known-normal baseline capture.
+
+Threshold changes (Kaleb):
+- high_connection_rate: our normal capture averages about 0.73 SYNs/s, but the
+  browser opens connections in bursts (one host sent 51 SYNs in 10 s). 3x the
+  average was only 22 (bumped up to the min of 30), so it went off on normal
+  browsing. Now we use 3x the biggest normal burst instead: 51 x 3 = 153 per 10 s.
+- cooldown: the repeated connection capture gave 2 alerts for the same nmap run
+  because the cooldown ran out halfway through. Now if the activity keeps going
+  it stays one alert, and it only alerts again after it stops for a full window.
 """
 
 from __future__ import annotations
@@ -15,22 +24,42 @@ from collections import defaultdict, deque
 from .models import Alert, PacketEvent, RuleConfig
 
 
+def peak_source_syns(events, window_seconds: int) -> int:
+    """Most SYNs any single source sent in one window. We run this on the
+    normal capture to see how big a normal burst gets."""
+    times = defaultdict(list)
+    for event in events:
+        if event.tcp_syn:
+            times[event.source].append(event.timestamp)
+    peak = 0
+    for stamps in times.values():
+        stamps.sort()
+        start = 0
+        for end, t in enumerate(stamps):
+            while t - stamps[start] > window_seconds:
+                start += 1
+            peak = max(peak, end - start + 1)
+    return peak
+
+
 class RuleDetector:
-    def __init__(self, config: RuleConfig | None = None, baseline_syn_rate: float | None = None):
+    def __init__(self, config: RuleConfig | None = None,
+                 baseline_syn_rate: float | None = None,
+                 baseline_peak_syns: int | None = None):
         self.config = config or RuleConfig()
         self.baseline_syn_rate = baseline_syn_rate
+        self.baseline_peak_syns = baseline_peak_syns
         self._scan = defaultdict(deque)
         self._repeated = defaultdict(deque)
         self._rate = defaultdict(deque)
         self._last_alert: dict[tuple, float] = {}
 
     def _may_alert(self, rule: str, group: tuple, when: float, cooldown: float) -> bool:
+        # keep it to one alert while the same activity is still going
         key = (rule, group)
         prior = self._last_alert.get(key)
-        if prior is not None and when - prior < cooldown:
-            return False
         self._last_alert[key] = when
-        return True
+        return prior is None or when - prior >= cooldown
 
     def process(self, packet: PacketEvent) -> list[Alert]:
         if not packet.tcp_syn or packet.destination_port is None:
@@ -73,11 +102,15 @@ class RuleDetector:
             ))
 
         # Optional baseline-dependent heuristic. It is not a standalone attack label.
-        if self.baseline_syn_rate is not None:
-            threshold = max(
-                cfg.min_high_rate_count,
-                math.ceil(self.baseline_syn_rate * cfg.rate_window_seconds * cfg.rate_multiplier),
-            )
+        if self.baseline_peak_syns is not None or self.baseline_syn_rate is not None:
+            if self.baseline_peak_syns is not None:
+                normal = self.baseline_peak_syns
+                detail = "TCP SYN count is over 3x the biggest normal burst"
+            else:
+                normal = self.baseline_syn_rate * cfg.rate_window_seconds
+                detail = "TCP SYN rate exceeds the baseline-derived threshold"
+            threshold = max(cfg.min_high_rate_count,
+                            math.ceil(normal * cfg.rate_multiplier))
             rate_key = (src,)
             recent_rate = self._rate[rate_key]
             recent_rate.append(t)
@@ -91,6 +124,6 @@ class RuleDetector:
                     destination="multiple/see capture", timestamp=t,
                     observed=len(recent_rate), threshold=threshold,
                     window_seconds=cfg.rate_window_seconds,
-                    detail="TCP SYN rate exceeds the baseline-derived threshold",
+                    detail=detail,
                 ))
         return alerts
