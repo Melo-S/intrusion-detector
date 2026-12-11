@@ -81,7 +81,21 @@ Both runs: TP 2, FP 0, TN 1, FN 0.
 - Before PR #3 (commit `a409cf3`) the results differed: the baseline run raised a false `high_connection_rate` alert on the normal capture (fixed threshold 30), and the repeated-connection capture raised two `repeated_syn` alerts for one activity.
 - The normal capture is from home Wi-Fi and the attack captures from an isolated VM network, so the environments differ.
 
+## Wireshark screenshots
+
+Each screenshot shows the packets behind one alert in Wireshark 4.6.9, with the time shown as Date and Time of Day. The alert's trigger frame is selected (highlighted) and is the last row, and the status bar's "Displayed" count matches the alert's observed value.
+
+| Alert | Screenshot | Display filter | Trigger frame | What it shows |
+|---|---|---|---|---|
+| `port_scan` | [alert-port-scan.png](../Images/alert-port-scan.png) | `tcp.flags.syn==1 && tcp.flags.ack==0 && frame.number<=32` | 32 (20:01:10.361866, port 199) | 20 SYNs from 192.168.56.1 to 20 distinct ports on 192.168.56.101 in about 1.3 ms; Displayed: 20 |
+| `high_connection_rate` | [alert-high-connection-rate.png](../Images/alert-high-connection-rate.png) | `tcp.flags.syn==1 && tcp.flags.ack==0 && frame.number<=307` | 307 (20:01:10.372837) | Frame 307 is the 153rd initiating SYN from 192.168.56.1, all within 12.3 ms; Displayed: 153 |
+| `repeated_syn` | [alert-repeated-syn.png](../Images/alert-repeated-syn.png) | `tcp.flags.syn==1 && tcp.flags.ack==0 && tcp.dstport==445 && frame.number>=9 && frame.number<=128` | 128 (20:04:48.373908) | 30 SYNs to port 445 about 0.9 s apart, from 20:04:22.52 to 20:04:48.37 (inside the 60 s window); Displayed: 30 |
+
+In the port-scan screenshot, frame 29 is light green only because Wireshark's default coloring rules highlight port 80 (HTTP); it is the same kind of SYN as the others.
+
+To reopen a view: `Wireshark.exe -r <capture> -Y "<display filter>" -g <trigger frame> -t ad`.
+
 ## Still to do
 
-- [ ] Wireshark screenshots of each alert next to its packets (port, SYN flag, source/destination, timestamp), zoomed for presentation
+- [x] Wireshark screenshots of each alert next to its packets (port, SYN flag, source/destination, timestamp), zoomed for presentation
 - [ ] Demo run at presentation size
